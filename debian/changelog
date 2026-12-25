@@ -1,5 +1,10 @@
 brickd (1.2.2) trixie; urgency=medium
 
+  [ David Lechner ]
+  * Fix deprecation warning with Vala 0.40.
+  * Fix error with Vala 0.48.
+
+  [ Project516 ]
   * Target Debian trixie: debhelper compat 13, Standards-Version 4.7.2.
 
  -- Project516 <138796702+Project516@users.noreply.github.com>  Fri, 18 Dec 2026 15:24:12 -0600
