@@ -59,7 +59,7 @@ enum BatteryState {
  */
 class PowerMonitor: Object {
     Client client;
-    HashTable<string, Supply> supplies;
+    Supply? system_battery;
     Binding? system_battery_state_binding;
     Binding? system_battery_voltage_binding;
 
@@ -76,7 +76,6 @@ class PowerMonitor: Object {
 
     public PowerMonitor () {
         Object ();
-        supplies = new HashTable<string, Supply> (str_hash, str_equal);
         client = new Client ({ "power_supply" });
         client.uevent.connect (handle_uevent);
         var list = client.query_by_subsystem ("power_supply");
@@ -87,32 +86,36 @@ class PowerMonitor: Object {
         var name = device.get_name ();
         switch (action) {
         case "add":
-            debug ("adding %s", name);
-            var supply = new Supply (device);
-            supplies[name] = supply;
-            if (supply.scope == "System" && supply.type_ == "Battery") {
-                debug ("is system battery");
-                system_battery_state_binding = supply.bind_property ("battery-state",
-                    this, "system-battery-state", BindingFlags.SYNC_CREATE);
-                system_battery_voltage_binding = supply.bind_property ("voltage",
-                    this, "system-battery-voltage", BindingFlags.SYNC_CREATE);
+        case "change": // the kernel does not send "add" for a new battery
+            // Ignore the batteries of other devices, like game controllers.
+            if (device.get_property ("POWER_SUPPLY_SCOPE") != "System"
+                || device.get_sysfs_attr ("type") != "Battery") {
+                break;
             }
+            // udev can report the same battery again.
+            if (system_battery != null) {
+                break;
+            }
+            debug ("adding %s", name);
+            system_battery = new Supply (device);
+            system_battery_state_binding = system_battery.bind_property ("battery-state",
+                this, "system-battery-state", BindingFlags.SYNC_CREATE);
+            system_battery_voltage_binding = system_battery.bind_property ("voltage",
+                this, "system-battery-voltage", BindingFlags.SYNC_CREATE);
             break;
         case "remove":
-            debug ("removing %s", name);
-            if (system_battery_state_binding != null) {
-                var system_battery = (Supply)system_battery_state_binding.target;
-                if (system_battery.device.get_name () == name) {
-                    system_battery_state_binding.unbind ();
-                    system_battery_state_binding = null;
-                    system_battery_state = BatteryState.OK;
-                    system_battery_voltage_binding.unbind ();
-                    system_battery_voltage_binding = null;
-                    system_battery_voltage = 0;
-                }
+            if (system_battery == null || system_battery.device.get_name () != name) {
+                break;
             }
-
-            supplies.remove (name);
+            debug ("removing %s", name);
+            system_battery_state_binding.unbind ();
+            system_battery_state_binding = null;
+            system_battery_voltage_binding.unbind ();
+            system_battery_voltage_binding = null;
+            system_battery.stop ();
+            system_battery = null;
+            system_battery_state = BatteryState.OK;
+            system_battery_voltage = 0;
             break;
         }
     }
@@ -178,9 +181,9 @@ class Supply: Object {
                 break;
             default:
                 // full voltage is 85% of max design
-                full_voltage = int.parse (device.get_property ("POWER_SUPPLY_VOLTAGE_MAX_DESIGN")) / 1000 * 85 / 100;
+                full_voltage = get_int_property ("POWER_SUPPLY_VOLTAGE_MAX_DESIGN") / 1000 * 85 / 100;
                 // shutdown at min design
-                low_shutdown_voltage = int.parse (device.get_property ("POWER_SUPPLY_VOLTAGE_MIN_DESIGN")) / 1000;
+                low_shutdown_voltage = get_int_property ("POWER_SUPPLY_VOLTAGE_MIN_DESIGN") / 1000;
                 // warn at 120% of min design
                 low_warn_voltage = low_shutdown_voltage * 120 / 100;
                 // empty at 130% min design
@@ -194,8 +197,18 @@ class Supply: Object {
         handle_timeout ();
     }
 
-    ~Supply () {
+    /**
+     * Stops polling. This is needed because the timeout keeps a reference.
+     */
+    public void stop () {
         Source.remove (timeout_id);
+    }
+
+    /**
+     * Gets the value of a udev property or 0 if the device doesn't have it.
+     */
+    int get_int_property (string name) {
+        return int.parse (device.get_property (name) ?? "0");
     }
 
     /**
@@ -213,15 +226,6 @@ class Supply: Object {
     public string? name {
         get {
             return device.get_property ("POWER_SUPPLY_NAME");
-        }
-    }
-
-    /**
-     * Get the scope.
-     */
-    public string? scope {
-        get {
-            return device.get_property ("POWER_SUPPLY_SCOPE");
         }
     }
 
